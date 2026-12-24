@@ -305,6 +305,7 @@ impl IntoWalletDescriptor for DescriptorTemplateOut {
 /// Extra checks for [`ExtendedDescriptor`].
 pub(crate) fn check_wallet_descriptor(
     descriptor: &Descriptor<DescriptorPublicKey>,
+    secp: &SecpCtx,
 ) -> Result<(), DescriptorError> {
     // Ensure the keys don't contain any hardened derivation steps or hardened wildcards.
     let descriptor_contains_hardened_steps = descriptor.for_any_key(|k| {
@@ -335,6 +336,14 @@ pub(crate) fn check_wallet_descriptor(
     // Run miniscript's sanity check, which will look for duplicated keys and other potential
     // issues.
     descriptor.sanity_check()?;
+
+    // Also run miniscript's sanity check on the derived concrete public keys at index 0 so
+    // repeated keys written differently (e.g. with vs. without a key origin, or parent xpub vs.
+    // derived child xpub) are rejected.
+    descriptor
+        .derived_descriptor(secp, 0)
+        .map_err(|e| DescriptorError::Miniscript(miniscript::Error::BadDescriptor(e.to_string())))?
+        .sanity_check()?;
 
     Ok(())
 }
@@ -887,7 +896,7 @@ mod test {
         let (descriptor, _) = descriptor
             .into_wallet_descriptor(&secp, NetworkKind::Test)
             .expect("must parse");
-        let result = check_wallet_descriptor(&descriptor);
+        let result = check_wallet_descriptor(&descriptor, &secp);
 
         assert_matches!(result, Err(DescriptorError::HardenedDerivationXpub));
 
@@ -896,7 +905,7 @@ mod test {
         let (descriptor, _) = descriptor
             .into_wallet_descriptor(&secp, NetworkKind::Test)
             .expect("must parse");
-        let result = check_wallet_descriptor(&descriptor);
+        let result = check_wallet_descriptor(&descriptor, &secp);
 
         assert_matches!(
             result,
@@ -910,9 +919,39 @@ mod test {
         let (descriptor, _) = descriptor
             .into_wallet_descriptor(&secp, NetworkKind::Test)
             .expect("must parse");
-        let result = check_wallet_descriptor(&descriptor);
+        let result = check_wallet_descriptor(&descriptor, &secp);
 
         assert!(result.is_err());
+
+        // Repeated pubkey where one has a key origin and one does not.
+        use bitcoin::Network;
+        use bitcoin::bip32::{Xpriv, Xpub};
+
+        let xpriv_a = Xpriv::new_master(Network::Regtest, &[1; 32]).unwrap();
+        let xpriv_b = Xpriv::new_master(Network::Regtest, &[2; 32]).unwrap();
+        let a = Xpub::from_priv(&secp, &xpriv_a);
+        let a_child = a
+            .derive_pub(&secp, &[ChildNumber::from_normal_idx(0).unwrap()])
+            .unwrap();
+        let b = Xpub::from_priv(&secp, &xpriv_b);
+
+        let with_origin = format!(
+            "wsh(sortedmulti(2,[{}]{a}/0/*,{a}/0/*,{b}/0/*))",
+            a.fingerprint()
+        );
+        let (desc_origin, _) = with_origin
+            .into_wallet_descriptor(&secp, NetworkKind::Test)
+            .expect("must parse");
+        let err = check_wallet_descriptor(&desc_origin, &secp).unwrap_err();
+        assert!(err.to_string().contains("repeated pubkeys"));
+
+        // Repeated pubkey where one is written as the derived child xpub.
+        let with_child = format!("wsh(sortedmulti(2,{a}/0/*,{a_child}/*,{b}/0/*))");
+        let (desc_child, _) = with_child
+            .into_wallet_descriptor(&secp, NetworkKind::Test)
+            .expect("must parse");
+        let err = check_wallet_descriptor(&desc_child, &secp).unwrap_err();
+        assert!(err.to_string().contains("repeated pubkeys"));
     }
 
     #[test]
@@ -925,7 +964,7 @@ mod test {
         let (descriptor, _) = descriptor
             .into_wallet_descriptor(&secp, NetworkKind::Test)
             .unwrap();
-        check_wallet_descriptor(&descriptor).expect("descriptor");
+        check_wallet_descriptor(&descriptor, &secp).expect("descriptor");
 
         let descriptor = descriptor.at_derivation_index(0).unwrap();
 

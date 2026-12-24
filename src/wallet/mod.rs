@@ -352,12 +352,12 @@ impl Wallet {
         let (chain, chain_changeset) = LocalChain::from_genesis_hash(genesis_hash);
 
         let descriptor = (params.descriptor)(&secp, network_kind)?;
-        check_wallet_descriptor(&descriptor)?;
+        check_wallet_descriptor(&descriptor, &secp)?;
 
         let change_descriptor = match params.change_descriptor {
             Some(make_desc) => {
                 let change_descriptor = make_desc(&secp, network_kind)?;
-                check_wallet_descriptor(&change_descriptor)?;
+                check_wallet_descriptor(&change_descriptor, &secp)?;
                 Some(change_descriptor)
             }
             None => None,
@@ -472,7 +472,7 @@ impl Wallet {
         let descriptor = changeset
             .descriptor
             .ok_or(LoadError::MissingDescriptor(KeychainKind::External))?;
-        check_wallet_descriptor(&descriptor).map_err(LoadError::Descriptor)?;
+        check_wallet_descriptor(&descriptor, &secp).map_err(LoadError::Descriptor)?;
 
         if let Some(expected) = params.check_descriptor {
             if let Some(make_desc) = expected {
@@ -510,7 +510,7 @@ impl Wallet {
             }
             // Nothing expected.
             (Some(desc), None) => {
-                check_wallet_descriptor(&desc).map_err(LoadError::Descriptor)?;
+                check_wallet_descriptor(&desc, &secp).map_err(LoadError::Descriptor)?;
                 change_descriptor = Some(desc);
             }
             (Some(desc), Some(expect)) => match expect {
@@ -524,7 +524,7 @@ impl Wallet {
                 }
                 // Parameters must match.
                 Some(make_desc) => {
-                    check_wallet_descriptor(&desc).map_err(LoadError::Descriptor)?;
+                    check_wallet_descriptor(&desc, &secp).map_err(LoadError::Descriptor)?;
                     let exp_desc = make_desc(&secp, network_kind).map_err(LoadError::Descriptor)?;
                     if desc.descriptor_id() != exp_desc.descriptor_id() {
                         return Err(LoadError::Mismatch(LoadMismatch::Descriptor {
